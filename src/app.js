@@ -1,41 +1,18 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { languages } from '../public/languages.js';
 
 const publicDirectory = fileURLToPath(new URL('../public/', import.meta.url));
 const maxBodyBytes = 16_384;
-const defaultModel = 'mistral-5-0-nano';
-
-export const languages = Object.freeze({
-  ar: 'Arabic',
-  bn: 'Bengali',
-  de: 'German',
-  en: 'English',
-  es: 'Spanish',
-  fr: 'French',
-  gu: 'Gujarati',
-  hi: 'Hindi',
-  it: 'Italian',
-  ja: 'Japanese',
-  kn: 'Kannada',
-  ko: 'Korean',
-  ml: 'Malayalam',
-  mr: 'Marathi',
-  pt: 'Portuguese',
-  ru: 'Russian',
-  ta: 'Tamil',
-  te: 'Telugu',
-  ur: 'Urdu',
-  zh: 'Chinese'
-});
-
-const levels = new Set(['beginner', 'intermediate', 'advanced']);
+const defaultTranslatorUrl = 'https://api.mymemory.translated.net/get';
 
 const staticFiles = new Map([
   ['/', { name: 'index.html', type: 'text/html; charset=utf-8' }],
   ['/index.html', { name: 'index.html', type: 'text/html; charset=utf-8' }],
   ['/styles.css', { name: 'styles.css', type: 'text/css; charset=utf-8' }],
   ['/app.js', { name: 'app.js', type: 'text/javascript; charset=utf-8' }],
+  ['/languages.js', { name: 'languages.js', type: 'text/javascript; charset=utf-8' }],
   ['/favicon.svg', { name: 'favicon.svg', type: 'image/svg+xml' }]
 ]);
 
@@ -126,128 +103,57 @@ function validateTranslationInput(body) {
   return { text, sourceLanguage, targetLanguage };
 }
 
-function validateLessonInput(body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw new HttpError(400, 'Request body must be a JSON object.', 'INVALID_BODY');
-  }
-  if (!Object.hasOwn(languages, body.language)) {
-    throw new HttpError(400, 'Choose a supported language.', 'INVALID_LANGUAGE');
-  }
-  if (!levels.has(body.level)) {
-    throw new HttpError(400, 'Choose beginner, intermediate, or advanced.', 'INVALID_LEVEL');
-  }
-  return { language: body.language, level: body.level };
-}
-
-async function callMistral({ fetchImpl, apiKey, model, messages, temperature, jsonMode = false }) {
-  if (!apiKey) {
-    throw new HttpError(
-      503,
-      'AI features are not configured. Add MISTRAL_API_KEY to .env and restart the server.',
-      'AI_NOT_CONFIGURED'
-    );
-  }
-
-  const payload = { model, temperature, messages };
-  if (jsonMode) {
-    payload.response_format = { type: 'json_object' };
-  }
+async function callPublicTranslator({ fetchImpl, translatorUrl }, input) {
+  const url = new URL(translatorUrl);
+  url.searchParams.set('q', input.text);
+  url.searchParams.set('langpair', `${input.sourceLanguage}|${input.targetLanguage}`);
 
   let response;
   try {
-    response = await fetchImpl('https://api.mistral.ai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify(payload)
-    });
+    response = await fetchImpl(url.toString(), { headers: { Accept: 'application/json' } });
   } catch {
-    throw new HttpError(502, 'The AI service could not be reached. Please try again.', 'AI_UNAVAILABLE');
+    throw new HttpError(502, 'The public translation service could not be reached. Please try again.', 'TRANSLATION_UNAVAILABLE');
   }
 
+  if (response.status === 429) {
+    throw new HttpError(429, 'The public translation quota has been reached. Please try again later.', 'PROVIDER_RATE_LIMITED');
+  }
   if (!response.ok) {
-    throw new HttpError(502, 'The AI service could not complete the request. Please try again.', 'AI_REQUEST_FAILED');
+    throw new HttpError(502, 'The public translation service could not complete the request. Please try again.', 'TRANSLATION_FAILED');
   }
 
   let data;
   try {
     data = await response.json();
   } catch {
-    throw new HttpError(502, 'The AI service returned an invalid response.', 'AI_INVALID_RESPONSE');
+    throw new HttpError(502, 'The public translation service returned an invalid response.', 'TRANSLATION_INVALID_RESPONSE');
   }
 
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || !content.trim()) {
-    throw new HttpError(502, 'The AI service returned an empty response.', 'AI_EMPTY_RESPONSE');
-  }
-  return content.trim();
-}
-
-function parseLesson(content) {
-  const normalized = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  let lesson;
-  try {
-    lesson = JSON.parse(normalized);
-  } catch {
-    throw new HttpError(502, 'The lesson service returned invalid JSON.', 'AI_INVALID_LESSON');
+  const providerStatus = Number(data?.responseStatus);
+  if (data?.quotaFinished || providerStatus === 429) {
+    throw new HttpError(429, 'The public translation quota has been reached. Please try again later.', 'PROVIDER_RATE_LIMITED');
   }
 
-  const question = typeof lesson?.question === 'string' ? lesson.question.trim() : '';
-  const explanation = typeof lesson?.explanation === 'string' ? lesson.explanation.trim() : '';
-  const answer = typeof lesson?.answer === 'string' ? lesson.answer.trim() : '';
-  const options = Array.isArray(lesson?.options)
-    ? lesson.options.map((option) => (typeof option === 'string' ? option.trim() : option))
-    : [];
-  const validOptions =
-    options.length === 4 &&
-    options.every((option) => typeof option === 'string' && option.length > 0) &&
-    new Set(options).size === 4;
-
-  if (!question || !explanation || !validOptions || !options.includes(answer)) {
-    throw new HttpError(502, 'The lesson service returned an incomplete lesson.', 'AI_INVALID_LESSON');
+  const translatedText = data?.responseData?.translatedText;
+  const providerDetails = String(data?.responseDetails ?? '');
+  if (providerStatus !== 200 || /language/i.test(providerDetails)) {
+    if (/language/i.test(providerDetails)) {
+      throw new HttpError(422, 'The public provider does not support this language pair. Try another pair.', 'LANGUAGE_PAIR_UNSUPPORTED');
+    }
+    throw new HttpError(502, 'The public translation service could not translate this text. Please try again.', 'TRANSLATION_FAILED');
   }
 
-  return { question, options, answer, explanation };
+  if (typeof translatedText !== 'string' || !translatedText.trim()) {
+    throw new HttpError(422, 'The public provider does not have a translation for this language pair or text. Try another pair.', 'LANGUAGE_PAIR_UNSUPPORTED');
+  }
+
+  return translatedText.trim();
 }
 
 async function handleTranslate(req, res, options) {
   const input = validateTranslationInput(await readJson(req));
-  const translation = await callMistral({
-    ...options,
-    temperature: 0.2,
-    messages: [
-      {
-        role: 'system',
-        content: `You are an expert translator and language teacher. Translate the user's text from ${languages[input.sourceLanguage]} to ${languages[input.targetLanguage]}. Preserve the meaning, tone, names, and formatting. Return only the translation, without quotes or explanations.`
-      },
-      { role: 'user', content: input.text }
-    ]
-  });
-
-  sendJson(res, 200, { ...input, translation });
-}
-
-async function handleLesson(req, res, options) {
-  const input = validateLessonInput(await readJson(req));
-  const content = await callMistral({
-    ...options,
-    temperature: 0.7,
-    jsonMode: true,
-    messages: [
-      {
-        role: 'system',
-        content: `You are a patient language teacher. Create one practical multiple-choice lesson for a ${input.level} learner of ${languages[input.language]}. Return only a JSON object with exactly these keys: question, options, answer, explanation. Options must be an array of exactly four unique strings. Answer must exactly match one option. Make the question clear, the distractors plausible, and the explanation concise and encouraging.`
-      },
-      {
-        role: 'user',
-        content: `Create a ${input.level} ${languages[input.language]} lesson about everyday communication.`
-      }
-    ]
-  });
-
-  sendJson(res, 200, { ...input, ...parseLesson(content) });
+  const translation = await callPublicTranslator(options, input);
+  sendJson(res, 200, { ...input, translation, provider: 'MyMemory' });
 }
 
 async function handleApi(req, res, pathname, options) {
@@ -255,7 +161,15 @@ async function handleApi(req, res, pathname, options) {
     if (req.method !== 'GET') {
       throw new HttpError(405, 'Method not allowed.', 'METHOD_NOT_ALLOWED');
     }
-    sendJson(res, 200, { ok: true, aiConfigured: Boolean(options.apiKey) });
+    sendJson(res, 200, { ok: true, provider: 'MyMemory', languageCount: Object.keys(languages).length });
+    return;
+  }
+
+  if (pathname === '/api/languages') {
+    if (req.method !== 'GET') {
+      throw new HttpError(405, 'Method not allowed.', 'METHOD_NOT_ALLOWED');
+    }
+    sendJson(res, 200, { languages, count: Object.keys(languages).length });
     return;
   }
 
@@ -264,14 +178,6 @@ async function handleApi(req, res, pathname, options) {
       throw new HttpError(405, 'Method not allowed.', 'METHOD_NOT_ALLOWED');
     }
     await handleTranslate(req, res, options);
-    return;
-  }
-
-  if (pathname === '/api/lesson') {
-    if (req.method !== 'POST') {
-      throw new HttpError(405, 'Method not allowed.', 'METHOD_NOT_ALLOWED');
-    }
-    await handleLesson(req, res, options);
     return;
   }
 
@@ -303,12 +209,8 @@ async function handleRequest(req, res, options) {
   res.end(req.method === 'HEAD' ? undefined : content);
 }
 
-export function createApp({
-  fetchImpl = globalThis.fetch,
-  apiKey = process.env.MISTRAL_API_KEY,
-  model = process.env.MISTRAL_MODEL || defaultModel
-} = {}) {
-  const options = { fetchImpl, apiKey, model };
+export function createApp({ fetchImpl = globalThis.fetch, translatorUrl = defaultTranslatorUrl } = {}) {
+  const options = { fetchImpl, translatorUrl };
   return (req, res) => {
     setSecurityHeaders(res);
     handleRequest(req, res, options).catch((error) => {

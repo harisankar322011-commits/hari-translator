@@ -254,6 +254,12 @@ a {
   font-size: 0.94rem;
 }
 
+.provider-note {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
 .icon-badge {
   display: grid;
   flex: 0 0 auto;
@@ -499,6 +505,10 @@ textarea::placeholder {
   grid-template-columns: 1fr 1fr;
   gap: 12px;
   margin-bottom: 16px;
+}
+
+.teacher-controls.single-control {
+  grid-template-columns: 1fr;
 }
 
 .stats {

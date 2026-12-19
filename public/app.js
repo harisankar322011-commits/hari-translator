@@ -1,25 +1,4 @@
-const languageNames = {
-  ar: 'Arabic',
-  bn: 'Bengali',
-  de: 'German',
-  en: 'English',
-  es: 'Spanish',
-  fr: 'French',
-  gu: 'Gujarati',
-  hi: 'Hindi',
-  it: 'Italian',
-  ja: 'Japanese',
-  kn: 'Kannada',
-  ko: 'Korean',
-  ml: 'Malayalam',
-  mr: 'Marathi',
-  pt: 'Portuguese',
-  ru: 'Russian',
-  ta: 'Tamil',
-  te: 'Telugu',
-  ur: 'Urdu',
-  zh: 'Chinese'
-};
+import { languages as languageNames } from './languages.js';
 
 const elements = {
   translateForm: document.querySelector('#translate-form'),
@@ -38,7 +17,6 @@ const elements = {
   savePhrase: document.querySelector('#save-phrase'),
   lessonForm: document.querySelector('#lesson-form'),
   lessonLanguage: document.querySelector('#lesson-language'),
-  lessonLevel: document.querySelector('#lesson-level'),
   lessonButton: document.querySelector('#lesson-button'),
   lessonStatus: document.querySelector('#lesson-status'),
   lessonContent: document.querySelector('#lesson-content'),
@@ -156,6 +134,7 @@ function updateCharacterCount() {
 function renderTranslation(translation) {
   currentTranslation = translation;
   elements.translatedText.textContent = translation.translation;
+  elements.translatedText.lang = translation.targetLanguage;
   elements.outputLanguage.textContent = `${languageNames[translation.sourceLanguage]} → ${languageNames[translation.targetLanguage]}`;
   elements.translationOutput.hidden = false;
 }
@@ -195,6 +174,32 @@ function renderStats() {
   elements.statStreak.textContent = String(stats.streak);
 }
 
+function shuffle(items) {
+  const result = [...items];
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const randomIndex = Math.floor(Math.random() * (index + 1));
+    [result[index], result[randomIndex]] = [result[randomIndex], result[index]];
+  }
+  return result;
+}
+
+function randomItem(items) {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function practiceItems(language) {
+  return phrasebook
+    .filter((phrase) => phrase.sourceLanguage === language || phrase.targetLanguage === language)
+    .map((phrase) => {
+      const learningTarget = phrase.targetLanguage === language;
+      return {
+        phrase,
+        prompt: learningTarget ? phrase.sourceText : phrase.translation,
+        answer: learningTarget ? phrase.translation : phrase.sourceText
+      };
+    });
+}
+
 function renderLesson(lesson) {
   currentLesson = lesson;
   elements.lessonContent.hidden = false;
@@ -203,7 +208,8 @@ function renderLesson(lesson) {
   elements.lessonFeedback.hidden = true;
   elements.lessonFeedback.replaceChildren();
   elements.nextLesson.hidden = true;
-  elements.lessonButton.textContent = 'New lesson';
+  elements.nextLesson.textContent = 'Next practice';
+  elements.lessonButton.textContent = 'Practice again';
 
   for (const option of lesson.options) {
     const button = makeElement('button', 'lesson-option', option);
@@ -213,8 +219,50 @@ function renderLesson(lesson) {
   }
 }
 
+function renderFlashcard(item) {
+  currentLesson = { type: 'flashcard', item };
+  elements.lessonContent.hidden = false;
+  elements.lessonQuestion.textContent = `${languageNames[item.phrase.sourceLanguage]}: ${item.phrase.sourceText}`;
+  elements.lessonOptions.replaceChildren();
+  elements.lessonFeedback.hidden = true;
+  elements.lessonFeedback.replaceChildren();
+  elements.nextLesson.hidden = true;
+  elements.nextLesson.textContent = 'Next phrase';
+  elements.lessonButton.textContent = 'Practice again';
+
+  const showAnswer = makeElement('button', 'lesson-option', 'Show answer');
+  showAnswer.type = 'button';
+  showAnswer.addEventListener('click', () => {
+    showAnswer.disabled = true;
+    showAnswer.classList.add('correct');
+    const answer = makeElement('strong', '', item.phrase.translation);
+    const source = makeElement('span', '', `  ${item.phrase.sourceText}`);
+    elements.lessonFeedback.replaceChildren(answer, source);
+    elements.lessonFeedback.hidden = false;
+    elements.nextLesson.hidden = false;
+    elements.nextLesson.focus();
+  });
+  elements.lessonOptions.append(showAnswer);
+}
+
+function renderQuiz(items, selected, language) {
+  const distractors = shuffle([
+    ...new Set(items.filter((item) => item !== selected).map((item) => item.answer))
+  ])
+    .filter((answer) => answer !== selected.answer)
+    .slice(0, 3);
+  const lesson = {
+    type: 'quiz',
+    question: `How do you say “${selected.prompt}” in ${languageNames[language]}?`,
+    options: shuffle([selected.answer, ...distractors]),
+    answer: selected.answer,
+    explanation: `Saved phrase: ${selected.phrase.sourceText} → ${selected.phrase.translation}`
+  };
+  renderLesson(lesson);
+}
+
 function answerLesson(selectedOption, selectedButton) {
-  if (!currentLesson || elements.lessonOptions.querySelector('button:disabled')) {
+  if (!currentLesson || currentLesson.type !== 'quiz' || elements.lessonOptions.querySelector('button:disabled')) {
     return;
   }
 
@@ -247,6 +295,28 @@ function answerLesson(selectedOption, selectedButton) {
   elements.nextLesson.focus();
 }
 
+function startLocalLesson() {
+  const language = elements.lessonLanguage.value;
+  const items = practiceItems(language);
+  if (items.length === 0) {
+    currentLesson = null;
+    elements.lessonContent.hidden = true;
+    setStatus(elements.lessonStatus, 'Save a translation in this language first, then come back to practice.', 'error');
+    return;
+  }
+
+  const selected = randomItem(items);
+  const uniqueAnswers = new Set(items.map((item) => item.answer));
+  if (items.length < 4 || uniqueAnswers.size < 4) {
+    renderFlashcard(selected);
+    setStatus(elements.lessonStatus, 'Flashcard practice. Save at least four distinct phrases in this language to unlock quizzes.');
+    return;
+  }
+
+  renderQuiz(items, selected, language);
+  setStatus(elements.lessonStatus, '');
+}
+
 elements.translateForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const text = elements.sourceText.value.trim();
@@ -265,7 +335,7 @@ elements.translateForm.addEventListener('submit', async (event) => {
   if (label) {
     label.textContent = 'Translating...';
   }
-  setStatus(elements.translateStatus, 'Finding the right words...');
+  setStatus(elements.translateStatus, 'Contacting the free public translation service...');
 
   try {
     const translation = await apiRequest('/api/translate', {
@@ -344,25 +414,9 @@ elements.savePhrase.addEventListener('click', () => {
   setStatus(elements.translateStatus, 'Phrase saved to your phrasebook.', 'success');
 });
 
-elements.lessonForm.addEventListener('submit', async (event) => {
+elements.lessonForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  elements.lessonButton.disabled = true;
-  elements.lessonButton.textContent = 'Creating lesson...';
-  setStatus(elements.lessonStatus, 'Preparing a lesson just for you...');
-
-  try {
-    const lesson = await apiRequest('/api/lesson', {
-      language: elements.lessonLanguage.value,
-      level: elements.lessonLevel.value
-    });
-    renderLesson(lesson);
-    setStatus(elements.lessonStatus, '');
-  } catch (error) {
-    setStatus(elements.lessonStatus, error.message, 'error');
-    elements.lessonButton.textContent = 'Start a lesson';
-  } finally {
-    elements.lessonButton.disabled = false;
-  }
+  startLocalLesson();
 });
 
 elements.nextLesson.addEventListener('click', () => {
