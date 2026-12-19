@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Hari is a thoughtful language translator and teacher for building confidence across languages.">
+    <meta name="theme-color" content="#f5f3ee">
+    <title>Hari — Translate and learn languages</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/app.js" type="module"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/" aria-label="Hari home">
+          <span class="brand-mark" aria-hidden="true">H</span>
+          <span>Hari</span>
+        </a>
+        <nav class="primary-nav" aria-label="Primary navigation">
+          <a href="#translator">Translate</a>
+          <a href="#practice">Practice</a>
+          <a href="#phrasebook">Phrasebook</a>
+        </nav>
+        <span class="status-pill"><span class="status-dot" aria-hidden="true"></span>Language companion</span>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero container" aria-labelledby="hero-title">
+        <p class="eyebrow">Translate · Practice · Progress</p>
+        <h1 id="hero-title">Understand more.<br><span>Speak with confidence.</span></h1>
+        <p class="hero-copy">A calm space to cross language barriers, practice useful phrases, and keep every word you want to remember.</p>
+        <div class="hero-tags" aria-label="Product highlights">
+          <span>200-language catalog</span>
+          <span>Local flashcards &amp; quizzes</span>
+          <span>Saved phrasebook</span>
+        </div>
+      </section>
+
+      <div class="container workspace">
+        <section class="card translator-card" id="translator" aria-labelledby="translator-title">
+          <div class="card-header">
+            <div>
+              <p class="section-kicker">Translator</p>
+              <h2 id="translator-title">What would you like to say?</h2>
+            </div>
+            <span class="icon-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 5h7M7.5 3v2M9.5 5c-.7 4-3 7-6 8M5 9c1.2 2.3 3.1 3.8 5.5 4.5M13 21l4-11 4 11M14.5 17h5"/>
+              </svg>
+            </span>
+          </div>
+
+          <form id="translate-form">
+            <div class="language-bar">
+              <label class="select-label" for="source-language">
+                <span>From</span>
+                <select id="source-language" name="sourceLanguage"></select>
+              </label>
+              <button class="icon-button swap-button" id="swap-languages" type="button" aria-label="Swap source and target languages" title="Swap languages">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>
+                </svg>
+              </button>
+              <label class="select-label" for="target-language">
+                <span>To</span>
+                <select id="target-language" name="targetLanguage"></select>
+              </label>
+            </div>
+
+            <div class="field">
+              <div class="field-label">
+                <label for="source-text">Text</label>
+                <span id="character-count">0 / 2000</span>
+              </div>
+              <textarea id="source-text" name="text" rows="5" maxlength="2000" placeholder="Type or paste your message..." aria-keyshortcuts="Control+Enter Meta+Enter" required></textarea>
+            </div>
+
+            <div class="form-actions">
+              <button class="button button-primary" id="translate-button" type="submit">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m12 3 1.4 4.6L18 9l-4.6 1.4L12 15l-1.4-4.6L6 9l4.6-1.4L12 3ZM19 15l.7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7L19 15Z"/>
+                </svg>
+                <span>Translate</span>
+              </button>
+              <button class="button button-ghost" id="clear-translation" type="button">Clear</button>
+            </div>
+            <p class="form-status" id="translate-status" role="status" aria-live="polite"></p>
+          </form>
+          <p class="engine-note">Custom dictionary engine: exact phrases only. Add entries to data/dictionary.json to expand coverage; Detect language works for known phrases.</p>
+
+          <div class="translation-output" id="translation-output" hidden>
+            <div class="field-label output-label">
+              <span>Translation</span>
+              <span id="output-language"></span>
+            </div>
+            <p id="translated-text"></p>
+            <div class="alternative-translations" id="translation-alternatives" hidden>
+              <span class="alternative-label">Alternatives</span>
+              <div class="alternative-list" id="alternative-list"></div>
+            </div>
+            <div class="output-actions">
+              <button class="button button-output" id="copy-translation" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="11" height="11" rx="2"/>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                </svg>
+                Copy
+              </button>
+              <button class="button button-output" id="save-phrase" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/>
+                  <path d="M17 21v-8H7v8M7 3v5h8"/>
+                </svg>
+                Save phrase
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card teacher-card" id="practice" aria-labelledby="teacher-title">
+          <div class="card-header">
+            <div>
+              <p class="section-kicker">Language teacher</p>
+              <h2 id="teacher-title">Learn by doing</h2>
+            </div>
+            <span class="icon-badge accent-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 10 12 5 2 10l10 5 10-5Z"/>
+                <path d="M6 12v5c3 2 9 2 12 0v-5M22 10v6"/>
+              </svg>
+            </span>
+          </div>
+          <p class="card-copy">Practice your saved phrases with local flashcards and quizzes.</p>
+
+          <form id="lesson-form">
+            <div class="teacher-controls single-control">
+              <label class="select-label" for="lesson-language">
+                <span>Language</span>
+                <select id="lesson-language" name="language"></select>
+              </label>
+            </div>
+            <button class="button button-secondary" id="lesson-button" type="submit">Practice saved phrases</button>
+          </form>
+
+          <div class="stats" aria-label="Practice statistics">
+            <div><strong id="stat-score">0</strong><span>Correct</span></div>
+            <div><strong id="stat-total">0</strong><span>Answered</span></div>
+            <div><strong id="stat-streak">0</strong><span>Streak</span></div>
+          </div>
+
+          <div class="lesson-content" id="lesson-content" hidden>
+            <p class="lesson-question" id="lesson-question"></p>
+            <div class="lesson-options" id="lesson-options"></div>
+            <div class="lesson-feedback" id="lesson-feedback" role="status" aria-live="polite" hidden></div>
+            <button class="button button-ghost" id="next-lesson" type="button" hidden>Next lesson</button>
+          </div>
+          <p class="form-status" id="lesson-status" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+
+      <section class="container card phrasebook-card" id="phrasebook" aria-labelledby="phrasebook-title">
+        <div class="card-header">
+          <div>
+            <p class="section-kicker">Your collection</p>
+            <h2 id="phrasebook-title">Phrasebook</h2>
+          </div>
+          <button class="button button-ghost button-small" id="clear-phrasebook" type="button" hidden>Clear all</button>
+        </div>
+        <div class="phrasebook-tools">
+          <label class="search-field" for="phrasebook-search">
+            <span>Search</span>
+            <input id="phrasebook-search" type="search" placeholder="Search saved phrases..." autocomplete="off">
+          </label>
+          <div class="phrasebook-actions">
+            <button class="button button-ghost button-small" id="export-phrasebook" type="button" hidden>Export</button>
+            <button class="button button-ghost button-small" id="import-phrasebook" type="button">Import</button>
+            <input id="import-phrasebook-file" type="file" accept="application/json,.json" hidden>
+          </div>
+        </div>
+        <p class="form-status" id="phrasebook-status" role="status" aria-live="polite"></p>
+        <p class="empty-state" id="phrasebook-empty">Save a translation to build your personal phrasebook. It stays in this browser.</p>
+        <ul class="phrasebook-list" id="phrasebook-list"></ul>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <a class="brand footer-brand" href="/" aria-label="Hari home"><span class="brand-mark" aria-hidden="true">H</span><span>Hari</span></a>
+        <p>Made for curious minds and new beginnings.</p>
+      </div>
+    </footer>
+  </body>
+</html>
