@@ -5,10 +5,11 @@ An online language translator with a local language teacher, built as a dependen
 ## Features
 
 - Browse a catalog of 200 languages.
-- Translate online through MyMemory’s keyless free public API.
-- Save translations in a browser-local phrasebook.
+- Translate online through MyMemory’s keyless free public API, with alternative translations and request timeouts.
+- Fall back to a browser-local translation cache when the provider is unavailable.
+- Search, import, and export a browser-local phrasebook.
 - Practice saved phrases with local flashcards and multiple-choice quizzes.
-- Track practice progress locally and use a responsive, accessible interface.
+- Track practice progress locally and use keyboard shortcuts, a responsive layout, and accessible status announcements.
 
 The only external service is MyMemory’s free public translation API. Translation text is sent to MyMemory and requires internet access; the phrasebook and teacher work locally. Provider rate limits and language coverage apply, and unsupported language pairs return a clear error.
 

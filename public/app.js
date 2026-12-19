@@ -12,6 +12,8 @@ const elements = {
   translateStatus: document.querySelector('#translate-status'),
   translationOutput: document.querySelector('#translation-output'),
   translatedText: document.querySelector('#translated-text'),
+  translationAlternatives: document.querySelector('#translation-alternatives'),
+  alternativeList: document.querySelector('#alternative-list'),
   outputLanguage: document.querySelector('#output-language'),
   copyTranslation: document.querySelector('#copy-translation'),
   savePhrase: document.querySelector('#save-phrase'),
@@ -29,13 +31,23 @@ const elements = {
   statStreak: document.querySelector('#stat-streak'),
   phrasebookList: document.querySelector('#phrasebook-list'),
   phrasebookEmpty: document.querySelector('#phrasebook-empty'),
-  clearPhrasebook: document.querySelector('#clear-phrasebook')
+  phrasebookSearch: document.querySelector('#phrasebook-search'),
+  phrasebookStatus: document.querySelector('#phrasebook-status'),
+  clearPhrasebook: document.querySelector('#clear-phrasebook'),
+  exportPhrasebook: document.querySelector('#export-phrasebook'),
+  importPhrasebook: document.querySelector('#import-phrasebook'),
+  importPhrasebookFile: document.querySelector('#import-phrasebook-file')
 };
 
 let currentTranslation = null;
 let currentLesson = null;
 let phrasebook = loadPhrasebook();
+let translationCache = loadTranslationCache();
 let stats = loadStats();
+
+function createId() {
+  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+}
 
 function loadStored(key, fallback) {
   try {
@@ -55,20 +67,66 @@ function store(key, value) {
   return true;
 }
 
+function normalizePhrase(value) {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const sourceText = typeof value.sourceText === 'string' ? value.sourceText.trim() : '';
+  const translation = typeof value.translation === 'string' ? value.translation.trim() : '';
+  const { sourceLanguage, targetLanguage } = value;
+  if (
+    !sourceText ||
+    !translation ||
+    !Object.hasOwn(languageNames, sourceLanguage) ||
+    !Object.hasOwn(languageNames, targetLanguage)
+  ) {
+    return null;
+  }
+  return {
+    id: typeof value.id === 'string' && value.id ? value.id : createId(),
+    sourceText,
+    translation,
+    sourceLanguage,
+    targetLanguage,
+    createdAt: typeof value.createdAt === 'string' ? value.createdAt : new Date().toISOString()
+  };
+}
+
 function loadPhrasebook() {
   const value = loadStored('hari.phrasebook', []);
   if (!Array.isArray(value)) {
     return [];
   }
-  return value.filter(
-    (phrase) =>
-      phrase &&
-      typeof phrase.id === 'string' &&
-      typeof phrase.sourceText === 'string' &&
-      typeof phrase.translation === 'string' &&
-      typeof phrase.sourceLanguage === 'string' &&
-      typeof phrase.targetLanguage === 'string'
-  );
+  return value.map(normalizePhrase).filter(Boolean).slice(0, 500);
+}
+
+function loadTranslationCache() {
+  const value = loadStored('hari.translationCache', []);
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .filter(
+      (entry) =>
+        entry &&
+        typeof entry.text === 'string' &&
+        entry.text.trim() &&
+        typeof entry.translation === 'string' &&
+        entry.translation.trim() &&
+        Object.hasOwn(languageNames, entry.sourceLanguage) &&
+        Object.hasOwn(languageNames, entry.targetLanguage)
+    )
+    .map((entry) => ({
+      text: entry.text.trim(),
+      translation: entry.translation.trim(),
+      sourceLanguage: entry.sourceLanguage,
+      targetLanguage: entry.targetLanguage,
+      alternatives: Array.isArray(entry.alternatives)
+        ? entry.alternatives.filter((alternative) => typeof alternative === 'string' && alternative.trim()).slice(0, 3)
+        : [],
+      cachedAt: typeof entry.cachedAt === 'string' ? entry.cachedAt : new Date().toISOString()
+    }))
+    .slice(0, 100);
 }
 
 function loadStats() {
@@ -122,7 +180,10 @@ async function apiRequest(url, body) {
     throw new Error('The server returned an unexpected response. Please try again.');
   }
   if (!response.ok) {
-    throw new Error(data.error || 'Something went wrong. Please try again.');
+    const error = new Error(data.error || 'Something went wrong. Please try again.');
+    error.status = response.status;
+    error.code = data.code;
+    throw error;
   }
   return data;
 }
@@ -131,26 +192,100 @@ function updateCharacterCount() {
   elements.characterCount.textContent = `${elements.sourceText.value.length} / 2000`;
 }
 
+function renderAlternatives(alternatives) {
+  elements.alternativeList.replaceChildren();
+  elements.translationAlternatives.hidden = alternatives.length === 0;
+
+  for (const alternative of alternatives) {
+    const button = makeElement('button', 'alternative-option', alternative);
+    button.type = 'button';
+    button.classList.toggle('selected', currentTranslation?.translation === alternative);
+    button.addEventListener('click', () => {
+      if (!currentTranslation) {
+        return;
+      }
+      currentTranslation = { ...currentTranslation, translation: alternative };
+      elements.translatedText.textContent = alternative;
+      for (const option of elements.alternativeList.querySelectorAll('button')) {
+        option.classList.toggle('selected', option.textContent === alternative);
+      }
+      cacheTranslation(currentTranslation);
+      setStatus(elements.translateStatus, 'Alternative selected. Save it to your phrasebook if you like it.', 'success');
+    });
+    elements.alternativeList.append(button);
+  }
+}
+
 function renderTranslation(translation) {
-  currentTranslation = translation;
+  currentTranslation = {
+    ...translation,
+    alternatives: Array.isArray(translation.alternatives) ? translation.alternatives : []
+  };
   elements.translatedText.textContent = translation.translation;
   elements.translatedText.lang = translation.targetLanguage;
   elements.outputLanguage.textContent = `${languageNames[translation.sourceLanguage]} → ${languageNames[translation.targetLanguage]}`;
   elements.translationOutput.hidden = false;
+  renderAlternatives(currentTranslation.alternatives);
+}
+
+function cacheTranslation(translation) {
+  const entry = {
+    text: translation.text,
+    translation: translation.translation,
+    sourceLanguage: translation.sourceLanguage,
+    targetLanguage: translation.targetLanguage,
+    alternatives: Array.isArray(translation.alternatives) ? translation.alternatives.slice(0, 3) : [],
+    cachedAt: new Date().toISOString()
+  };
+  translationCache = [
+    entry,
+    ...translationCache.filter(
+      (cached) =>
+        !(
+          cached.text === entry.text &&
+          cached.sourceLanguage === entry.sourceLanguage &&
+          cached.targetLanguage === entry.targetLanguage
+        )
+    )
+  ].slice(0, 100);
+  store('hari.translationCache', translationCache);
+}
+
+function findCachedTranslation(text, sourceLanguage, targetLanguage) {
+  return (
+    translationCache.find(
+      (entry) =>
+        entry.text === text && entry.sourceLanguage === sourceLanguage && entry.targetLanguage === targetLanguage
+    ) ?? null
+  );
+}
+
+function phraseKey(phrase) {
+  return `${phrase.sourceLanguage}\u0000${phrase.targetLanguage}\u0000${phrase.sourceText}\u0000${phrase.translation}`;
 }
 
 function renderPhrasebook() {
-  elements.phrasebookList.replaceChildren();
-  elements.phrasebookEmpty.hidden = phrasebook.length > 0;
-  elements.clearPhrasebook.hidden = phrasebook.length === 0;
+  const query = elements.phrasebookSearch.value.trim().toLocaleLowerCase();
+  const visiblePhrases = phrasebook.filter((phrase) => {
+    const searchable = `${phrase.sourceText} ${phrase.translation} ${languageNames[phrase.sourceLanguage]} ${languageNames[phrase.targetLanguage]}`.toLocaleLowerCase();
+    return searchable.includes(query);
+  });
 
-  for (const phrase of phrasebook) {
+  elements.phrasebookList.replaceChildren();
+  elements.phrasebookEmpty.hidden = visiblePhrases.length > 0;
+  elements.clearPhrasebook.hidden = phrasebook.length === 0;
+  elements.exportPhrasebook.hidden = phrasebook.length === 0;
+  elements.phrasebookEmpty.textContent = phrasebook.length
+    ? 'No saved phrases match your search.'
+    : 'Save a translation to build your personal phrasebook. It stays in this browser.';
+
+  for (const phrase of visiblePhrases) {
     const item = makeElement('li', 'phrase-item');
     const content = makeElement('div');
     const meta = makeElement(
       'div',
       'phrase-meta',
-      `${languageNames[phrase.sourceLanguage] || phrase.sourceLanguage} → ${languageNames[phrase.targetLanguage] || phrase.targetLanguage}`
+      `${languageNames[phrase.sourceLanguage]} → ${languageNames[phrase.targetLanguage]}`
     );
     const source = makeElement('p', 'phrase-source', phrase.sourceText);
     const translation = makeElement('p', 'phrase-translation', phrase.translation);
@@ -161,6 +296,7 @@ function renderPhrasebook() {
       phrasebook = phrasebook.filter((entry) => entry.id !== phrase.id);
       store('hari.phrasebook', phrasebook);
       renderPhrasebook();
+      setStatus(elements.phrasebookStatus, 'Phrase removed.', 'success');
     });
     content.append(meta, source, translation);
     item.append(content, remove);
@@ -320,13 +456,29 @@ function startLocalLesson() {
 elements.translateForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const text = elements.sourceText.value.trim();
+  const sourceLanguage = elements.sourceLanguage.value;
+  const targetLanguage = elements.targetLanguage.value;
   if (!text) {
     setStatus(elements.translateStatus, 'Enter some text to translate.', 'error');
     elements.sourceText.focus();
     return;
   }
-  if (elements.sourceLanguage.value === elements.targetLanguage.value) {
+  if (sourceLanguage === targetLanguage) {
     setStatus(elements.translateStatus, 'Choose two different languages.', 'error');
+    return;
+  }
+
+  const cached = findCachedTranslation(text, sourceLanguage, targetLanguage);
+  const showCached = (message) => {
+    if (!cached) {
+      return false;
+    }
+    renderTranslation(cached);
+    setStatus(elements.translateStatus, message, 'success');
+    return true;
+  };
+
+  if (navigator.onLine === false && showCached('You appear to be offline. Showing a saved translation.')) {
     return;
   }
 
@@ -338,15 +490,15 @@ elements.translateForm.addEventListener('submit', async (event) => {
   setStatus(elements.translateStatus, 'Contacting the free public translation service...');
 
   try {
-    const translation = await apiRequest('/api/translate', {
-      text,
-      sourceLanguage: elements.sourceLanguage.value,
-      targetLanguage: elements.targetLanguage.value
-    });
+    const translation = await apiRequest('/api/translate', { text, sourceLanguage, targetLanguage });
     renderTranslation(translation);
+    cacheTranslation(translation);
     setStatus(elements.translateStatus, 'Translation ready.', 'success');
   } catch (error) {
-    setStatus(elements.translateStatus, error.message, 'error');
+    const canUseCache = !error.status || error.status === 429 || error.status >= 500;
+    if (!canUseCache || !showCached('Showing your saved translation because the online service is unavailable.')) {
+      setStatus(elements.translateStatus, error.message, 'error');
+    }
   } finally {
     elements.translateButton.disabled = false;
     if (label) {
@@ -356,6 +508,14 @@ elements.translateForm.addEventListener('submit', async (event) => {
 });
 
 elements.sourceText.addEventListener('input', updateCharacterCount);
+elements.sourceText.addEventListener('keydown', (event) => {
+  if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault();
+    elements.translateForm.requestSubmit();
+  }
+});
+
+elements.phrasebookSearch.addEventListener('input', renderPhrasebook);
 
 elements.clearTranslation.addEventListener('click', () => {
   elements.sourceText.value = '';
@@ -376,7 +536,8 @@ elements.swapLanguages.addEventListener('click', () => {
       text: currentTranslation.translation,
       translation: currentTranslation.text,
       sourceLanguage: currentTranslation.targetLanguage,
-      targetLanguage: currentTranslation.sourceLanguage
+      targetLanguage: currentTranslation.sourceLanguage,
+      alternatives: []
     };
     elements.sourceText.value = swapped.text;
     renderTranslation(swapped);
@@ -400,15 +561,19 @@ elements.savePhrase.addEventListener('click', () => {
   if (!currentTranslation) {
     return;
   }
-  const phrase = {
-    id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+  const phrase = normalizePhrase({
+    id: createId(),
     sourceText: currentTranslation.text,
     translation: currentTranslation.translation,
     sourceLanguage: currentTranslation.sourceLanguage,
     targetLanguage: currentTranslation.targetLanguage,
     createdAt: new Date().toISOString()
-  };
-  phrasebook = [phrase, ...phrasebook];
+  });
+  if (!phrase) {
+    setStatus(elements.translateStatus, 'This phrase could not be saved.', 'error');
+    return;
+  }
+  phrasebook = [phrase, ...phrasebook].slice(0, 500);
   store('hari.phrasebook', phrasebook);
   renderPhrasebook();
   setStatus(elements.translateStatus, 'Phrase saved to your phrasebook.', 'success');
@@ -423,11 +588,70 @@ elements.nextLesson.addEventListener('click', () => {
   elements.lessonForm.requestSubmit();
 });
 
+elements.exportPhrasebook.addEventListener('click', () => {
+  if (phrasebook.length === 0) {
+    return;
+  }
+  const blob = new Blob([JSON.stringify({ version: 1, phrases: phrasebook }, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'hari-phrasebook.json';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  setStatus(elements.phrasebookStatus, `Exported ${phrasebook.length} phrase${phrasebook.length === 1 ? '' : 's'}.`, 'success');
+});
+
+elements.importPhrasebook.addEventListener('click', () => {
+  elements.importPhrasebookFile.click();
+});
+
+elements.importPhrasebookFile.addEventListener('change', async () => {
+  const [file] = elements.importPhrasebookFile.files;
+  if (!file) {
+    return;
+  }
+
+  try {
+    if (file.size > 1_000_000) {
+      throw new Error('Choose a JSON file smaller than 1 MB.');
+    }
+    const data = JSON.parse(await file.text());
+    const incoming = Array.isArray(data) ? data : data?.phrases;
+    if (!Array.isArray(incoming)) {
+      throw new Error('The file does not contain a phrasebook array.');
+    }
+    const normalized = incoming.map(normalizePhrase).filter(Boolean).slice(0, 500);
+    const existingKeys = new Set(phrasebook.map(phraseKey));
+    const additions = [];
+    for (const phrase of normalized) {
+      const key = phraseKey(phrase);
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        additions.push(phrase);
+      }
+    }
+    phrasebook = [...additions, ...phrasebook].slice(0, 500);
+    store('hari.phrasebook', phrasebook);
+    renderPhrasebook();
+    setStatus(elements.phrasebookStatus, `Imported ${additions.length} new phrase${additions.length === 1 ? '' : 's'}.`, 'success');
+  } catch (error) {
+    setStatus(elements.phrasebookStatus, error.message || 'Could not import this phrasebook.', 'error');
+  } finally {
+    elements.importPhrasebookFile.value = '';
+  }
+});
+
 elements.clearPhrasebook.addEventListener('click', () => {
   if (phrasebook.length > 0 && window.confirm('Clear all saved phrases?')) {
     phrasebook = [];
+    currentLesson = null;
+    elements.lessonContent.hidden = true;
     store('hari.phrasebook', phrasebook);
     renderPhrasebook();
+    setStatus(elements.phrasebookStatus, 'Phrasebook cleared.', 'success');
   }
 });
 

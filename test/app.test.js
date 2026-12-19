@@ -37,13 +37,14 @@ async function request(base, pathname, { method = 'GET', body } = {}) {
   return { response, data, text };
 }
 
-function providerResponse({ text = 'Hola', status = 200, quotaFinished = false, details = '' } = {}) {
+function providerResponse({ text = 'Hola', status = 200, quotaFinished = false, details = '', matches = [] } = {}) {
   return new Response(
     JSON.stringify({
       responseData: { translatedText: text },
       responseStatus: status,
       quotaFinished,
-      responseDetails: details
+      responseDetails: details,
+      matches
     }),
     { status: 200, headers: { 'Content-Type': 'application/json' } }
   );
@@ -79,6 +80,8 @@ test('static app and shared catalog module are served with security headers', as
     assert.match(page.response.headers.get('content-type'), /text\/html/);
     assert.match(page.response.headers.get('content-security-policy'), /default-src 'self'/);
     assert.match(page.text, /200-language catalog/);
+    assert.match(page.text, /translation-alternatives/);
+    assert.match(page.text, /phrasebook-search/);
 
     const catalog = await request(base, '/languages.js');
     assert.equal(catalog.response.status, 200);
@@ -134,6 +137,47 @@ test('translation uses the keyless public provider and returns its translation',
     assert.equal(providerUrl.searchParams.get('q'), 'Hello world');
     assert.equal(providerUrl.searchParams.get('langpair'), 'en|fr');
     assert.equal(capturedInit.headers.Authorization, undefined);
+    assert.ok(capturedInit.signal);
+  });
+});
+
+test('translation returns unique provider alternatives', async () => {
+  const fetchImpl = async () =>
+    providerResponse({
+      text: 'Bonjour',
+      matches: [
+        { translation: 'Bonjour' },
+        { translation: 'Salut' },
+        { translation: 'Salut' },
+        { translation: 'Coucou' },
+        { translation: '' }
+      ]
+    });
+
+  await withServer({ fetchImpl }, async (base) => {
+    const { response, data } = await request(base, '/api/translate', {
+      method: 'POST',
+      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'fr' }
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(data.alternatives, ['Salut', 'Coucou']);
+  });
+});
+
+test('provider timeouts return a gateway timeout', async () => {
+  const fetchImpl = async () => {
+    const error = new Error('timed out');
+    error.name = 'TimeoutError';
+    throw error;
+  };
+
+  await withServer({ fetchImpl }, async (base) => {
+    const { response, data } = await request(base, '/api/translate', {
+      method: 'POST',
+      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'es' }
+    });
+    assert.equal(response.status, 504);
+    assert.equal(data.code, 'TRANSLATION_TIMEOUT');
   });
 });
 

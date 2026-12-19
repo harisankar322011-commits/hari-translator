@@ -75,7 +75,7 @@
                 <label for="source-text">Text</label>
                 <span id="character-count">0 / 2000</span>
               </div>
-              <textarea id="source-text" name="text" rows="5" maxlength="2000" placeholder="Type or paste your message..." required></textarea>
+              <textarea id="source-text" name="text" rows="5" maxlength="2000" placeholder="Type or paste your message..." aria-keyshortcuts="Control+Enter Meta+Enter" required></textarea>
             </div>
 
             <div class="form-actions">
@@ -97,6 +97,10 @@
               <span id="output-language"></span>
             </div>
             <p id="translated-text"></p>
+            <div class="alternative-translations" id="translation-alternatives" hidden>
+              <span class="alternative-label">Alternatives</span>
+              <div class="alternative-list" id="alternative-list"></div>
+            </div>
             <div class="output-actions">
               <button class="button button-output" id="copy-translation" type="button">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -165,6 +169,18 @@
           </div>
           <button class="button button-ghost button-small" id="clear-phrasebook" type="button" hidden>Clear all</button>
         </div>
+        <div class="phrasebook-tools">
+          <label class="search-field" for="phrasebook-search">
+            <span>Search</span>
+            <input id="phrasebook-search" type="search" placeholder="Search saved phrases..." autocomplete="off">
+          </label>
+          <div class="phrasebook-actions">
+            <button class="button button-ghost button-small" id="export-phrasebook" type="button" hidden>Export</button>
+            <button class="button button-ghost button-small" id="import-phrasebook" type="button">Import</button>
+            <input id="import-phrasebook-file" type="file" accept="application/json,.json" hidden>
+          </div>
+        </div>
+        <p class="form-status" id="phrasebook-status" role="status" aria-live="polite"></p>
         <p class="empty-state" id="phrasebook-empty">Save a translation to build your personal phrasebook. It stays in this browser.</p>
         <ul class="phrasebook-list" id="phrasebook-list"></ul>
       </section>

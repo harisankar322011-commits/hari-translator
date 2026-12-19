@@ -110,8 +110,14 @@ async function callPublicTranslator({ fetchImpl, translatorUrl }, input) {
 
   let response;
   try {
-    response = await fetchImpl(url.toString(), { headers: { Accept: 'application/json' } });
-  } catch {
+    response = await fetchImpl(url.toString(), {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000)
+    });
+  } catch (error) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+      throw new HttpError(504, 'The public translation service timed out. Please try again.', 'TRANSLATION_TIMEOUT');
+    }
     throw new HttpError(502, 'The public translation service could not be reached. Please try again.', 'TRANSLATION_UNAVAILABLE');
   }
 
@@ -147,13 +153,24 @@ async function callPublicTranslator({ fetchImpl, translatorUrl }, input) {
     throw new HttpError(422, 'The public provider does not have a translation for this language pair or text. Try another pair.', 'LANGUAGE_PAIR_UNSUPPORTED');
   }
 
-  return translatedText.trim();
+  const translation = translatedText.trim();
+  const alternatives = Array.isArray(data?.matches)
+    ? [
+        ...new Set(
+          data.matches
+            .map((match) => (typeof match?.translation === 'string' ? match.translation.trim() : ''))
+            .filter((alternative) => alternative && alternative !== translation)
+        )
+      ].slice(0, 3)
+    : [];
+
+  return { translation, alternatives };
 }
 
 async function handleTranslate(req, res, options) {
   const input = validateTranslationInput(await readJson(req));
-  const translation = await callPublicTranslator(options, input);
-  sendJson(res, 200, { ...input, translation, provider: 'MyMemory' });
+  const result = await callPublicTranslator(options, input);
+  sendJson(res, 200, { ...input, ...result, provider: 'MyMemory' });
 }
 
 async function handleApi(req, res, pathname, options) {
