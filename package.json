@@ -5,7 +5,7 @@
   "description": "A thoughtful language translator and teacher.",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "start": "node src/server.js",

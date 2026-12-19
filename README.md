@@ -4,9 +4,9 @@ A thoughtful language translator and teacher built as a dependency-free Node.js 
 
 ## Features
 
-- Translate between major world languages with optional Mistral AI.
+- Translate between 20 world languages with Mistral AI.
 - Practice with interactive vocabulary and translation lessons.
-- Review saved phrases and track practice progress locally.
+- Review saved phrases and track practice progress locally in your browser.
 - Use a responsive, accessible interface on any device.
 
 ## Quick start
@@ -15,7 +15,7 @@ A thoughtful language translator and teacher built as a dependency-free Node.js 
 2. Run `npm start`.
 3. Open `http://localhost:3000`.
 
-The app can render and run local practice activities without credentials. Translation and AI-generated lessons require `MISTRAL_API_KEY`.
+The server binds to `127.0.0.1` by default. Translation and AI-generated lessons require `MISTRAL_API_KEY`; the interface, phrasebook, and local progress tracking work without credentials.
 
 ## Scripts
 
