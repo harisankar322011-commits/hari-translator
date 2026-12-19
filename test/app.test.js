@@ -2,10 +2,20 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
+import { createDictionaryEngine } from '../src/engine.js';
 import { languageCodes, languages } from '../public/languages.js';
 
-async function withServer(options, run) {
-  const server = http.createServer(createApp(options));
+const testPhrases = [
+  { en: 'hello', es: 'hola', fr: 'bonjour' },
+  { en: 'thank you', es: 'gracias', fr: 'merci' },
+  { en: 'good morning', es: 'buenos días', fr: 'bonjour' },
+  { en: 'yes', es: 'sí', fr: 'oui' },
+  { en: 'no', es: 'no', fr: 'non' }
+];
+
+async function withTestServer(run) {
+  const engine = createDictionaryEngine({ phrases: testPhrases });
+  const server = http.createServer(createApp({ engine }));
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -37,24 +47,17 @@ async function request(base, pathname, { method = 'GET', body } = {}) {
   return { response, data, text };
 }
 
-function providerResponse({ text = 'Hola', status = 200, quotaFinished = false, details = '', matches = [] } = {}) {
-  return new Response(
-    JSON.stringify({
-      responseData: { translatedText: text },
-      responseStatus: status,
-      quotaFinished,
-      responseDetails: details,
-      matches
-    }),
-    { status: 200, headers: { 'Content-Type': 'application/json' } }
-  );
-}
-
-test('health endpoint reports the public provider and catalog size', async () => {
-  await withServer({}, async (base) => {
+test('health endpoint reports dictionary engine statistics', async () => {
+  await withTestServer(async (base) => {
     const { response, data } = await request(base, '/api/health');
     assert.equal(response.status, 200);
-    assert.deepEqual(data, { ok: true, provider: 'MyMemory', languageCount: 200 });
+    assert.deepEqual(data, {
+      ok: true,
+      engine: 'dictionary',
+      languageCount: 200,
+      phraseCount: 5,
+      coveredLanguageCount: 3
+    });
   });
 });
 
@@ -63,7 +66,7 @@ test('language catalog contains 200 unique languages', async () => {
   assert.equal(new Set(languageCodes).size, 200);
   assert.equal(Object.keys(languages).length, 200);
 
-  await withServer({}, async (base) => {
+  await withTestServer(async (base) => {
     const { response, data } = await request(base, '/api/languages');
     assert.equal(response.status, 200);
     assert.equal(data.count, 200);
@@ -74,12 +77,13 @@ test('language catalog contains 200 unique languages', async () => {
 });
 
 test('static app and shared catalog module are served with security headers', async () => {
-  await withServer({}, async (base) => {
+  await withTestServer(async (base) => {
     const page = await request(base, '/');
     assert.equal(page.response.status, 200);
     assert.match(page.response.headers.get('content-type'), /text\/html/);
     assert.match(page.response.headers.get('content-security-policy'), /default-src 'self'/);
     assert.match(page.text, /200-language catalog/);
+    assert.match(page.text, /Custom dictionary engine/);
     assert.match(page.text, /translation-alternatives/);
     assert.match(page.text, /phrasebook-search/);
 
@@ -90,8 +94,90 @@ test('static app and shared catalog module are served with security headers', as
   });
 });
 
-test('translation validates text and languages before calling the provider', async () => {
-  await withServer({}, async (base) => {
+test('engine endpoint exposes dictionary coverage', async () => {
+  await withTestServer(async (base) => {
+    const { response, data } = await request(base, '/api/engine');
+    assert.equal(response.status, 200);
+    assert.deepEqual(data, {
+      engine: 'dictionary',
+      phraseCount: 5,
+      entryCount: 30,
+      languages: ['en', 'es', 'fr']
+    });
+  });
+});
+
+test('translation performs exact and reverse dictionary lookups', async () => {
+  await withTestServer(async (base) => {
+    const forward = await request(base, '/api/translate', {
+      method: 'POST',
+      body: { text: ' Hello! ', sourceLanguage: 'en', targetLanguage: 'es' }
+    });
+    assert.equal(forward.response.status, 200);
+    assert.equal(forward.data.translation, 'hola');
+    assert.equal(forward.data.engine, 'Hari Dictionary');
+
+    const reverse = await request(base, '/api/translate', {
+      method: 'POST',
+      body: { text: 'hola', sourceLanguage: 'es', targetLanguage: 'en' }
+    });
+    assert.equal(reverse.response.status, 200);
+    assert.equal(reverse.data.translation, 'hello');
+  });
+});
+
+test('translation returns dictionary alternatives', async () => {
+  await withTestServer(async (base) => {
+    const { response, data } = await request(base, '/api/translate', {
+      method: 'POST',
+      body: { text: 'bonjour', sourceLanguage: 'fr', targetLanguage: 'en' }
+    });
+    assert.equal(response.status, 200);
+    assert.equal(data.translation, 'hello');
+    assert.deepEqual(data.alternatives, ['good morning']);
+  });
+});
+
+test('translation detects a known source language', async () => {
+  await withTestServer(async (base) => {
+    const { response, data } = await request(base, '/api/translate', {
+      method: 'POST',
+      body: { text: 'hello', sourceLanguage: 'auto', targetLanguage: 'es' }
+    });
+    assert.equal(response.status, 200);
+    assert.equal(data.sourceLanguage, 'en');
+    assert.equal(data.detectedLanguage, 'en');
+    assert.equal(data.translation, 'hola');
+  });
+});
+
+test('dictionary errors explain ambiguous and missing phrases', async () => {
+  await withTestServer(async (base) => {
+    const ambiguous = await request(base, '/api/translate', {
+      method: 'POST',
+      body: { text: 'no', sourceLanguage: 'auto', targetLanguage: 'fr' }
+    });
+    assert.equal(ambiguous.response.status, 422);
+    assert.equal(ambiguous.data.code, 'AMBIGUOUS_LANGUAGE');
+
+    const missing = await request(base, '/api/translate', {
+      method: 'POST',
+      body: { text: 'unknown phrase', sourceLanguage: 'en', targetLanguage: 'es' }
+    });
+    assert.equal(missing.response.status, 422);
+    assert.equal(missing.data.code, 'ENTRY_NOT_FOUND');
+
+    const undetected = await request(base, '/api/translate', {
+      method: 'POST',
+      body: { text: 'unknown phrase', sourceLanguage: 'auto', targetLanguage: 'es' }
+    });
+    assert.equal(undetected.response.status, 422);
+    assert.equal(undetected.data.code, 'TEXT_NOT_IN_DICTIONARY');
+  });
+});
+
+test('translation validates text and language selections', async () => {
+  await withTestServer(async (base) => {
     const missingText = await request(base, '/api/translate', {
       method: 'POST',
       body: { text: ' ', sourceLanguage: 'en', targetLanguage: 'fr' }
@@ -106,132 +192,17 @@ test('translation validates text and languages before calling the provider', asy
     assert.equal(sameLanguage.response.status, 400);
     assert.equal(sameLanguage.data.code, 'SAME_LANGUAGE');
 
-    const unknownLanguage = await request(base, '/api/translate', {
+    const invalidTarget = await request(base, '/api/translate', {
       method: 'POST',
-      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'not-a-language' }
+      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'auto' }
     });
-    assert.equal(unknownLanguage.response.status, 400);
-    assert.equal(unknownLanguage.data.code, 'INVALID_TARGET_LANGUAGE');
+    assert.equal(invalidTarget.response.status, 400);
+    assert.equal(invalidTarget.data.code, 'INVALID_TARGET_LANGUAGE');
   });
 });
 
-test('translation uses the keyless public provider and returns its translation', async () => {
-  let capturedUrl;
-  let capturedInit;
-  const fetchImpl = async (url, init) => {
-    capturedUrl = url;
-    capturedInit = init;
-    return providerResponse({ text: 'Bonjour' });
-  };
-
-  await withServer({ fetchImpl }, async (base) => {
-    const { response, data } = await request(base, '/api/translate', {
-      method: 'POST',
-      body: { text: 'Hello world', sourceLanguage: 'en', targetLanguage: 'fr' }
-    });
-    assert.equal(response.status, 200);
-    assert.equal(data.translation, 'Bonjour');
-    assert.equal(data.provider, 'MyMemory');
-    const providerUrl = new URL(capturedUrl);
-    assert.equal(providerUrl.origin, 'https://api.mymemory.translated.net');
-    assert.equal(providerUrl.searchParams.get('q'), 'Hello world');
-    assert.equal(providerUrl.searchParams.get('langpair'), 'en|fr');
-    assert.equal(capturedInit.headers.Authorization, undefined);
-    assert.ok(capturedInit.signal);
-  });
-});
-
-test('translation returns unique provider alternatives', async () => {
-  const fetchImpl = async () =>
-    providerResponse({
-      text: 'Bonjour',
-      matches: [
-        { translation: 'Bonjour' },
-        { translation: 'Salut' },
-        { translation: 'Salut' },
-        { translation: 'Coucou' },
-        { translation: '' }
-      ]
-    });
-
-  await withServer({ fetchImpl }, async (base) => {
-    const { response, data } = await request(base, '/api/translate', {
-      method: 'POST',
-      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'fr' }
-    });
-    assert.equal(response.status, 200);
-    assert.deepEqual(data.alternatives, ['Salut', 'Coucou']);
-  });
-});
-
-test('provider timeouts return a gateway timeout', async () => {
-  const fetchImpl = async () => {
-    const error = new Error('timed out');
-    error.name = 'TimeoutError';
-    throw error;
-  };
-
-  await withServer({ fetchImpl }, async (base) => {
-    const { response, data } = await request(base, '/api/translate', {
-      method: 'POST',
-      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'es' }
-    });
-    assert.equal(response.status, 504);
-    assert.equal(data.code, 'TRANSLATION_TIMEOUT');
-  });
-});
-
-test('unsupported provider pairs return a clear client error', async () => {
-  const fetchImpl = async () => providerResponse({ text: null });
-  await withServer({ fetchImpl }, async (base) => {
-    const { response, data } = await request(base, '/api/translate', {
-      method: 'POST',
-      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'aa' }
-    });
-    assert.equal(response.status, 422);
-    assert.equal(data.code, 'LANGUAGE_PAIR_UNSUPPORTED');
-  });
-});
-
-test('provider language errors are not exposed as internal details', async () => {
-  const fetchImpl = async () => providerResponse({ text: null, status: 400, details: 'INVALID TARGET LANGUAGE' });
-  await withServer({ fetchImpl }, async (base) => {
-    const { response, data } = await request(base, '/api/translate', {
-      method: 'POST',
-      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'aa' }
-    });
-    assert.equal(response.status, 422);
-    assert.equal(data.code, 'LANGUAGE_PAIR_UNSUPPORTED');
-    assert.doesNotMatch(data.error, /INVALID TARGET/);
-  });
-});
-
-test('provider quota responses return a retryable rate-limit error', async () => {
-  const fetchImpl = async () => providerResponse({ text: null, quotaFinished: true });
-  await withServer({ fetchImpl }, async (base) => {
-    const { response, data } = await request(base, '/api/translate', {
-      method: 'POST',
-      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'es' }
-    });
-    assert.equal(response.status, 429);
-    assert.equal(data.code, 'PROVIDER_RATE_LIMITED');
-  });
-});
-
-test('provider outages return a useful gateway error', async () => {
-  const fetchImpl = async () => new Response('unavailable', { status: 503 });
-  await withServer({ fetchImpl }, async (base) => {
-    const { response, data } = await request(base, '/api/translate', {
-      method: 'POST',
-      body: { text: 'Hello', sourceLanguage: 'en', targetLanguage: 'es' }
-    });
-    assert.equal(response.status, 502);
-    assert.equal(data.code, 'TRANSLATION_FAILED');
-  });
-});
-
-test('removed AI lesson routes return JSON 404 responses', async () => {
-  await withServer({}, async (base) => {
+test('removed lesson routes return JSON 404 responses', async () => {
+  await withTestServer(async (base) => {
     const { response, data } = await request(base, '/api/lesson', {
       method: 'POST',
       body: { language: 'es', level: 'beginner' }

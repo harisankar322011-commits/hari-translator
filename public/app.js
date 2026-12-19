@@ -156,7 +156,13 @@ function setStatus(element, message, type = '') {
   element.className = `form-status${type ? ` ${type}` : ''}`;
 }
 
-function populateLanguages(select, selected) {
+function populateLanguages(select, selected, includeAuto = false) {
+  if (includeAuto) {
+    const option = document.createElement('option');
+    option.value = 'auto';
+    option.textContent = 'Detect language';
+    select.append(option);
+  }
   const options = Object.entries(languageNames).sort((a, b) => a[1].localeCompare(b[1]));
   for (const [code, name] of options) {
     const option = document.createElement('option');
@@ -487,7 +493,7 @@ elements.translateForm.addEventListener('submit', async (event) => {
   if (label) {
     label.textContent = 'Translating...';
   }
-  setStatus(elements.translateStatus, 'Contacting the free public translation service...');
+  setStatus(elements.translateStatus, 'Looking up your custom dictionary...');
 
   try {
     const translation = await apiRequest('/api/translate', { text, sourceLanguage, targetLanguage });
@@ -655,7 +661,7 @@ elements.clearPhrasebook.addEventListener('click', () => {
   }
 });
 
-populateLanguages(elements.sourceLanguage, 'en');
+populateLanguages(elements.sourceLanguage, 'auto', true);
 populateLanguages(elements.targetLanguage, 'es');
 populateLanguages(elements.lessonLanguage, 'es');
 renderPhrasebook();

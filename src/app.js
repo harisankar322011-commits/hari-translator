@@ -2,10 +2,10 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { languages } from '../public/languages.js';
+import { createDictionaryEngine, DictionaryError } from './engine.js';
 
 const publicDirectory = fileURLToPath(new URL('../public/', import.meta.url));
 const maxBodyBytes = 16_384;
-const defaultTranslatorUrl = 'https://api.mymemory.translated.net/get';
 
 const staticFiles = new Map([
   ['/', { name: 'index.html', type: 'text/html; charset=utf-8' }],
@@ -90,10 +90,10 @@ function validateTranslationInput(body) {
   }
 
   const { sourceLanguage, targetLanguage } = body;
-  if (!Object.hasOwn(languages, sourceLanguage)) {
-    throw new HttpError(400, 'Choose a supported source language.', 'INVALID_SOURCE_LANGUAGE');
+  if (sourceLanguage !== 'auto' && !Object.hasOwn(languages, sourceLanguage)) {
+    throw new HttpError(400, 'Choose a supported source language or Detect language.', 'INVALID_SOURCE_LANGUAGE');
   }
-  if (!Object.hasOwn(languages, targetLanguage)) {
+  if (targetLanguage === 'auto' || !Object.hasOwn(languages, targetLanguage)) {
     throw new HttpError(400, 'Choose a supported target language.', 'INVALID_TARGET_LANGUAGE');
   }
   if (sourceLanguage === targetLanguage) {
@@ -103,74 +103,19 @@ function validateTranslationInput(body) {
   return { text, sourceLanguage, targetLanguage };
 }
 
-async function callPublicTranslator({ fetchImpl, translatorUrl }, input) {
-  const url = new URL(translatorUrl);
-  url.searchParams.set('q', input.text);
-  url.searchParams.set('langpair', `${input.sourceLanguage}|${input.targetLanguage}`);
-
-  let response;
-  try {
-    response = await fetchImpl(url.toString(), {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(10_000)
-    });
-  } catch (error) {
-    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-      throw new HttpError(504, 'The public translation service timed out. Please try again.', 'TRANSLATION_TIMEOUT');
-    }
-    throw new HttpError(502, 'The public translation service could not be reached. Please try again.', 'TRANSLATION_UNAVAILABLE');
-  }
-
-  if (response.status === 429) {
-    throw new HttpError(429, 'The public translation quota has been reached. Please try again later.', 'PROVIDER_RATE_LIMITED');
-  }
-  if (!response.ok) {
-    throw new HttpError(502, 'The public translation service could not complete the request. Please try again.', 'TRANSLATION_FAILED');
-  }
-
-  let data;
-  try {
-    data = await response.json();
-  } catch {
-    throw new HttpError(502, 'The public translation service returned an invalid response.', 'TRANSLATION_INVALID_RESPONSE');
-  }
-
-  const providerStatus = Number(data?.responseStatus);
-  if (data?.quotaFinished || providerStatus === 429) {
-    throw new HttpError(429, 'The public translation quota has been reached. Please try again later.', 'PROVIDER_RATE_LIMITED');
-  }
-
-  const translatedText = data?.responseData?.translatedText;
-  const providerDetails = String(data?.responseDetails ?? '');
-  if (providerStatus !== 200 || /language/i.test(providerDetails)) {
-    if (/language/i.test(providerDetails)) {
-      throw new HttpError(422, 'The public provider does not support this language pair. Try another pair.', 'LANGUAGE_PAIR_UNSUPPORTED');
-    }
-    throw new HttpError(502, 'The public translation service could not translate this text. Please try again.', 'TRANSLATION_FAILED');
-  }
-
-  if (typeof translatedText !== 'string' || !translatedText.trim()) {
-    throw new HttpError(422, 'The public provider does not have a translation for this language pair or text. Try another pair.', 'LANGUAGE_PAIR_UNSUPPORTED');
-  }
-
-  const translation = translatedText.trim();
-  const alternatives = Array.isArray(data?.matches)
-    ? [
-        ...new Set(
-          data.matches
-            .map((match) => (typeof match?.translation === 'string' ? match.translation.trim() : ''))
-            .filter((alternative) => alternative && alternative !== translation)
-        )
-      ].slice(0, 3)
-    : [];
-
-  return { translation, alternatives };
-}
-
 async function handleTranslate(req, res, options) {
   const input = validateTranslationInput(await readJson(req));
-  const result = await callPublicTranslator(options, input);
-  sendJson(res, 200, { ...input, ...result, provider: 'MyMemory' });
+  let result;
+  try {
+    result = options.engine.translate(input);
+  } catch (error) {
+    if (error instanceof DictionaryError) {
+      throw new HttpError(error.statusCode, error.message, error.code);
+    }
+    throw error;
+  }
+  const sourceLanguage = result.detectedLanguage ?? input.sourceLanguage;
+  sendJson(res, 200, { ...input, ...result, sourceLanguage, engine: 'Hari Dictionary' });
 }
 
 async function handleApi(req, res, pathname, options) {
@@ -178,7 +123,14 @@ async function handleApi(req, res, pathname, options) {
     if (req.method !== 'GET') {
       throw new HttpError(405, 'Method not allowed.', 'METHOD_NOT_ALLOWED');
     }
-    sendJson(res, 200, { ok: true, provider: 'MyMemory', languageCount: Object.keys(languages).length });
+    const { stats } = options.engine;
+    sendJson(res, 200, {
+      ok: true,
+      engine: 'dictionary',
+      languageCount: Object.keys(languages).length,
+      phraseCount: stats.phraseCount,
+      coveredLanguageCount: stats.languages.length
+    });
     return;
   }
 
@@ -187,6 +139,14 @@ async function handleApi(req, res, pathname, options) {
       throw new HttpError(405, 'Method not allowed.', 'METHOD_NOT_ALLOWED');
     }
     sendJson(res, 200, { languages, count: Object.keys(languages).length });
+    return;
+  }
+
+  if (pathname === '/api/engine') {
+    if (req.method !== 'GET') {
+      throw new HttpError(405, 'Method not allowed.', 'METHOD_NOT_ALLOWED');
+    }
+    sendJson(res, 200, { engine: 'dictionary', ...options.engine.stats });
     return;
   }
 
@@ -226,8 +186,8 @@ async function handleRequest(req, res, options) {
   res.end(req.method === 'HEAD' ? undefined : content);
 }
 
-export function createApp({ fetchImpl = globalThis.fetch, translatorUrl = defaultTranslatorUrl } = {}) {
-  const options = { fetchImpl, translatorUrl };
+export function createApp({ engine = createDictionaryEngine() } = {}) {
+  const options = { engine };
   return (req, res) => {
     setSecurityHeaders(res);
     handleRequest(req, res, options).catch((error) => {
